@@ -1,0 +1,2 @@
+# Solo para capturar en directo (python captura.py --vivo). Leer archivos .pcap/.pcapng NO lo necesita.
+scapy>=2.5

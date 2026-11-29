@@ -1,0 +1,3 @@
+Extrae todo el ZIP. Abre INICIAR_RIVER.cmd con doble clic y deja abierta la ventana: muestra en directo lo que hace RIVER. Requiere Python 3.10 o posterior. El panel se abre en http://127.0.0.1:8090/ . El registro RIVER_ARRANQUE.log queda junto al lanzador y rota solo al llegar a 5 MB.
+
+Novedades: RIVER bloquea las IP que hacen demasiadas peticiones (429 temporal), corta las conexiones lentas, avisa de rafagas de peticiones y de lentitud sostenida con muchas menos falsas alarmas. Si pones RIVER detras de Render, Cloudflare o Nginx, configura RIVER_PROXY_HOPS (ver programa/README.md).

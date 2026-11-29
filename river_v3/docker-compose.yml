@@ -1,0 +1,39 @@
+# RIVER + EVOLUTION · servicios. Arranque: ./instalar.sh
+services:
+  buzon:
+    image: nats:2.10-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222", "--auth", "${RIVER_NATS_TOKEN:?Falta RIVER_NATS_TOKEN: ejecuta ./instalar.sh}"]
+    ports:
+      - "127.0.0.1:4222:4222"   # solo accesible desde la propia Raspberry
+    volumes:
+      - buzon:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: 10s
+      retries: 3
+
+  river-demo:
+    profiles: ["demo"]
+    build: .
+    command: ["python", "-m", "river.demo_publicador", "--cuantos", "20"]
+    environment:
+      RIVER_NATS_URL: nats://buzon:4222
+      RIVER_NATS_TOKEN: ${RIVER_NATS_TOKEN}
+      RIVER_PROGRAMA: river
+    depends_on:
+      buzon: {condition: service_healthy}
+
+  evolution-demo:
+    profiles: ["demo"]
+    build: .
+    command: ["python", "-m", "evolution.demo_consumidor"]
+    environment:
+      RIVER_NATS_URL: nats://buzon:4222
+      RIVER_NATS_TOKEN: ${RIVER_NATS_TOKEN}
+      RIVER_PROGRAMA: evolution
+    depends_on:
+      buzon: {condition: service_healthy}
+
+volumes:
+  buzon:
