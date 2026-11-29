@@ -8,6 +8,12 @@ Cuatro tipos, todos con la misma cabecera:
 
 Inspirado en OCSF (clase 4001, actividad de red) pero reducido a lo que usa RIVER.
 Todo mensaje se valida al crearlo y al recibirlo: lo que no cumple se rechaza.
+Al recibir se exigen exactamente los campos del tipo: ni de más ni de menos
+(un campo ausente nunca se rellena con un valor por defecto).
+
+El campo `origen` se comprueba contra el tipo (una regla solo puede venir de EVOLUTION),
+pero eso es coherencia, no autenticación: cualquiera con el token del buzón puede escribir
+`origen="evolution"`. La autenticidad de las reglas llega con la firma ed25519 (paso 13).
 """
 from __future__ import annotations
 
@@ -37,6 +43,15 @@ VEREDICTOS = {"normal", "amenaza"}
 QUIEN = {"dueno", "agente"}
 PROTOCOLOS = {"tcp", "udp", "icmp", "otro"}
 
+# Quién puede emitir cada tipo. Un veredicto del dueño llega por el panel o por los avisos
+# de Telegram, que viven en RIVER (paso 16); el del agente, solo desde el agente.
+ORIGENES = {
+    "evento": {"river"},
+    "decision": {"river", "evolution"},
+    "regla": {"evolution"},
+    "veredicto": {"panel", "river", "agente"},
+}
+
 _MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 _DOMINIO = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_-]{1,63}\.?$")
 _ID = re.compile(r"^[0-9a-f]{32}$")
@@ -53,6 +68,8 @@ def _exigir(condicion: bool, motivo: str) -> None:
 
 
 def _ip(valor: str, campo: str) -> str:
+    # ipaddress acepta enteros (3232235777 -> 192.168.1.1): en un mensaje solo vale texto.
+    _exigir(isinstance(valor, str), f"{campo}: IP no válida")
     try:
         return str(ipaddress.ip_address(valor))
     except (ValueError, TypeError):
@@ -74,6 +91,11 @@ def _numero(valor, campo: str, minimo: float, maximo: float) -> float:
     return float(valor)
 
 
+def _minusculas(valor):
+    """Zeek y los aparatos pueden escribir dominios y MAC en mayúsculas: se normalizan."""
+    return valor.lower() if isinstance(valor, str) else valor
+
+
 def nuevo_id() -> str:
     return uuid.uuid4().hex
 
@@ -92,7 +114,7 @@ class Cabecera:
         _exigir(self.tipo in ASUNTO, "tipo de mensaje desconocido")
         _exigir(isinstance(self.id, str) and bool(_ID.match(self.id)), "id no válido")
         _texto(self.sitio, "sitio", 64)
-        _exigir(self.origen in {"river", "evolution", "panel", "agente"}, "origen desconocido")
+        _exigir(self.origen in ORIGENES[self.tipo], f"origen '{self.origen}' no puede emitir {self.tipo}")
         _numero(self.ts, "ts", 1_600_000_000, 4_000_000_000)
 
 
@@ -116,6 +138,8 @@ class Evento(Cabecera):
     def validar(self) -> None:
         super().validar()
         _exigir(self.tipo == "evento", "tipo incorrecto")
+        self.aparato_mac = _minusculas(self.aparato_mac)
+        self.dominio = _minusculas(self.dominio)
         _exigir(isinstance(self.aparato_mac, str) and bool(_MAC.match(self.aparato_mac)), "aparato_mac no válida")
         self.aparato_ip = _ip(self.aparato_ip, "aparato_ip")
         self.destino_ip = _ip(self.destino_ip, "destino_ip")
@@ -174,6 +198,8 @@ class Regla(Cabecera):
         _exigir(self.tipo_regla in TIPOS_REGLA, "tipo_regla desconocido")
         _entero(self.caduca_s, "caduca_s", 60, 7 * 86400)      # toda regla caduca, como máximo en una semana
         _texto(self.motivo, "motivo")
+        if self.tipo_regla in ("bloquear_dominio", "aislar_mac"):
+            self.valor = _minusculas(self.valor)
         if self.tipo_regla == "bloquear_ip":
             self.valor = _ip(self.valor, "valor")
         elif self.tipo_regla == "bloquear_dominio":
@@ -199,6 +225,7 @@ class Veredicto(Cabecera):
         _exigir(isinstance(self.decision_id, str) and bool(_ID.match(self.decision_id)), "decision_id no válido")
         _exigir(self.veredicto in VEREDICTOS, "veredicto desconocido")
         _exigir(self.quien in QUIEN, "quien desconocido")
+        _exigir((self.quien == "agente") == (self.origen == "agente"), "quien y origen no coinciden")
         if self.nota is not None:
             _texto(self.nota, "nota", 500)
 
@@ -222,7 +249,7 @@ def a_bytes(mensaje) -> bytes:
 
 
 def desde_bytes(datos: bytes):
-    """Reconstruye y valida un mensaje recibido. Campos desconocidos = rechazo."""
+    """Reconstruye y valida un mensaje recibido. Campos de más o de menos = rechazo."""
     _exigir(isinstance(datos, (bytes, bytearray)) and 0 < len(datos) <= MAX_BYTES, "tamaño no válido")
     try:
         bruto = json.loads(datos)
@@ -233,10 +260,9 @@ def desde_bytes(datos: bytes):
     _exigir(clase is not None, "tipo de mensaje desconocido")
     permitidos = set(clase.__dataclass_fields__)
     _exigir(set(bruto) <= permitidos, "campos desconocidos")
-    try:
-        mensaje = clase(**bruto)
-    except TypeError:
-        raise MensajeInvalido("faltan campos")
+    faltan = permitidos - set(bruto)
+    _exigir(not faltan, f"faltan campos: {', '.join(sorted(faltan))}")
+    mensaje = clase(**bruto)
     mensaje.validar()
     return mensaje
 

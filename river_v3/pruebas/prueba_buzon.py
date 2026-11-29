@@ -22,6 +22,10 @@ from comun.mensajes import (Decision, Evento, MensajeInvalido, Regla, Veredicto,
 resultados = []
 
 
+class Caida(BaseException):
+    """Simula que el programa muere: no es un error del manejador, así que el buzón no lo atrapa."""
+
+
 def check(nombre, ok, detalle=""):
     resultados.append(ok)
     print(f"{'OK ' if ok else 'FALLO'} {nombre}{' · ' + detalle if detalle else ''}", flush=True)
@@ -115,14 +119,14 @@ async def pruebas_buzon(binario):
 
             async def manejar(m):
                 if fallar_en is not None and len(recibidos) == fallar_en:
-                    raise RuntimeError("EVOLUTION se cae a mitad")
+                    raise Caida("EVOLUTION se cae a mitad")
                 recibidos.append(m.id)
                 if len(recibidos) >= hasta:
                     parar.set()
             try:
                 await asyncio.wait_for(bus.suscribir("river.eventos", "evolution", manejar, lote=10,
                                                      espera_ack_s=1, parar=parar), timeout=20)
-            except RuntimeError:
+            except Caida:
                 pass
             finally:
                 await bus.nc.close()
@@ -145,7 +149,7 @@ async def pruebas_buzon(binario):
         unicos = set(recibidos)
         check("Al volver, EVOLUTION recibe los 60 que faltaban",
               unicos == {e.id for e in enviados}, f"{len(unicos)}/100 distintos")
-        check("Ningún mensaje se procesa dos veces", len(recibidos) == len(unicos),
+        check("Ningún mensaje ya confirmado se procesa dos veces", len(recibidos) == len(unicos),
               f"{len(recibidos)} procesados")
 
         # Un mensaje mal formado inyectado por otro programa se descarta y no atasca la cola
@@ -162,11 +166,82 @@ async def pruebas_buzon(binario):
         check("Un mensaje mal formado se descarta y la cola sigue",
               vistos == [ultimo.id] and bus.descartados == 1, f"descartados={bus.descartados}")
         await bus.nc.close()
+
+        await pruebas_fallos(url, token, river)
         await river.cerrar()
     finally:
         servidor.terminate()
         servidor.wait(timeout=10)
         shutil.rmtree(carpeta, ignore_errors=True)
+
+
+async def esperar(condicion, maximo_s):
+    fin = time.monotonic() + maximo_s
+    while not condicion() and time.monotonic() < fin:
+        await asyncio.sleep(0.05)
+    return condicion()
+
+
+async def pruebas_fallos(url, token, river):
+    """Errores del manejador y caídas entre procesar y confirmar."""
+    decisiones = [crear(Decision, sitio="casa", origen="river", evento_id=evento().id,
+                        puntuacion=10, accion="pasa") for _ in range(10)]
+    pasajero, imposible = decisiones[2].id, decisiones[6].id
+    for d in decisiones:
+        await river.publicar(d)
+
+    intentos, hechos = {}, []
+
+    async def manejar(m):
+        intentos[m.id] = intentos.get(m.id, 0) + 1
+        if m.id == imposible or (m.id == pasajero and intentos[m.id] == 1):
+            raise ValueError("fallo del manejador")
+        hechos.append(m.id)
+
+    bus = await Bus().conectar(url, token)
+    parar = asyncio.Event()
+    tarea = asyncio.create_task(bus.suscribir("river.decisiones", "fallos", manejar, lote=5,
+                                              espera_ack_s=1, parar=parar, espera_reintento_s=(0.1,)))
+    listo = await esperar(lambda: len(hechos) == 9 and bus.abandonados == 1 or tarea.done(), 20)
+    parar.set()
+    await asyncio.wait_for(tarea, 5)
+    check("Un error del manejador no detiene la suscripción: se procesan los otros 9",
+          listo and sorted(hechos) == sorted(d.id for d in decisiones if d.id != imposible),
+          f"{len(hechos)} procesados")
+    check("Un fallo pasajero se reintenta y se procesa una sola vez",
+          intentos.get(pasajero) == 2 and hechos.count(pasajero) == 1, f"intentos={intentos.get(pasajero)}")
+    check("Un mensaje que falla siempre se abandona tras 5 intentos y queda contado",
+          intentos.get(imposible) == 5 and bus.abandonados == 1 and bus.fallos == 6,
+          f"intentos={intentos.get(imposible)} abandonados={bus.abandonados} fallos={bus.fallos}")
+    await bus.nc.close()
+
+    # Entrega "al menos una vez": si el programa muere después de procesar y antes de
+    # confirmar, el mensaje se vuelve a entregar. Esta prueba mide esa propiedad, no la oculta.
+    v = crear(Veredicto, sitio="casa", origen="panel", decision_id=decisiones[0].id, veredicto="normal")
+    await river.publicar(v)
+    vistos = []
+
+    async def procesa_y_muere(m):
+        vistos.append(m.id)
+        raise Caida("muere antes de confirmar")
+
+    bus = await Bus().conectar(url, token)
+    try:
+        await asyncio.wait_for(bus.suscribir("river.veredictos", "caida", procesa_y_muere,
+                                             espera_ack_s=1), 10)
+    except Caida:
+        pass
+    await bus.nc.close()
+    await asyncio.sleep(1.5)
+    bus, parar = await Bus().conectar(url, token), asyncio.Event()
+
+    async def procesa(m):
+        vistos.append(m.id)
+        parar.set()
+    await asyncio.wait_for(bus.suscribir("river.veredictos", "caida", procesa, espera_ack_s=1, parar=parar), 10)
+    await bus.nc.close()
+    check("Caída entre procesar y confirmar: se reentrega (al menos una vez)",
+          vistos == [v.id, v.id], f"{len(vistos)} entregas")
 
 
 if __name__ == "__main__":

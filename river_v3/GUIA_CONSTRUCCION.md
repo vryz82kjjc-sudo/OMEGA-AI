@@ -177,7 +177,7 @@ Formato de cada paso: **Archivos** · **Herramientas** · **Qué hace** · **Pru
 
 #### Paso 3 · Buzón y mensajes ✓
 - **Archivos:** `comun/mensajes.py`, `comun/bus.py`, `docker-compose.yml`, `pruebas/prueba_buzon.py`.
-- **Listo cuando:** `prueba_buzon.py` da 16/16 (no pierde, no repite, sobrevive a reinicios, rechaza intrusos y basura).
+- **Listo cuando:** `prueba_buzon.py` da 20/20 y `prueba_mensajes.py` 23/23 (no pierde, entrega al menos una vez, sobrevive a reinicios y a fallos del manejador, rechaza intrusos, basura y mensajes incompletos).
 
 ### Bloque B · RIVER ve
 
