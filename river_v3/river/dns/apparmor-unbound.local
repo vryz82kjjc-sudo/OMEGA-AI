@@ -1,0 +1,5 @@
+# RIVER · permiso para que Unbound escriba su registro (solo si AppArmor lo tiene en "enforce").
+# Instalar: sudo cp river/dns/apparmor-unbound.local /etc/apparmor.d/local/usr.sbin.unbound
+#           sudo apparmor_parser -r /etc/apparmor.d/usr.sbin.unbound
+/var/log/unbound/ r,
+/var/log/unbound/river-dns.log rw,

@@ -1,0 +1,6 @@
+; RIVER · zona de bloqueos (RPZ). Empieza vacía.
+; No se edita a mano: la reescribe river/dns/rpz.py, llamado solo desde river/ejecutor.py.
+$TTL 60
+$ORIGIN bloqueos.
+@ IN SOA localhost. nadie.localhost. 1 3600 600 86400 60
+@ IN NS localhost.

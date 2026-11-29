@@ -96,6 +96,11 @@ def _minusculas(valor):
     return valor.lower() if isinstance(valor, str) else valor
 
 
+def es_dominio(valor) -> bool:
+    """Nombre de dominio válido en minúsculas (el mismo criterio que los mensajes)."""
+    return isinstance(valor, str) and bool(_DOMINIO.match(valor))
+
+
 def nuevo_id() -> str:
     return uuid.uuid4().hex
 

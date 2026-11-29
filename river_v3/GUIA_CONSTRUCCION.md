@@ -181,7 +181,7 @@ Formato de cada paso: **Archivos** · **Herramientas** · **Qué hace** · **Pru
 
 ### Bloque B · RIVER ve
 
-#### Paso 4 · RIVER como DNS de la red
+#### Paso 4 · RIVER como DNS de la red (código hecho; falta el «Listo cuando» en casa)
 - **Archivos:** `river/dns/unbound.conf`, `river/dns/rpz/bloqueos.rpz`, `river/dns/lector_dns.py`, `docs/PASO4_dns.md`, `pruebas/prueba_dns.py`.
 - **Herramientas:** Unbound instalado en la Raspberry (`apt install unbound`), no en Docker, porque necesita el puerto 53 de la red local.
 - **Qué hace:**
