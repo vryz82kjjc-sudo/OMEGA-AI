@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from river.dns import configurar, lector_dns, rpz  # noqa: E402
+from river.dns.cliente import NOERROR, NXDOMAIN, REFUSED, consultar  # noqa: E402
 
 resultados = []
 sin_comprobar = []
@@ -30,46 +31,6 @@ def check(nombre, ok, detalle=""):
     print(f"{'OK ' if ok else 'FALLO'} {nombre}{' · ' + detalle if detalle else ''}", flush=True)
 
 
-# ---------- Cliente DNS mínimo (solo para la prueba) ----------
-def _saltar_nombre(datos, i):
-    while True:
-        n = datos[i]
-        if n == 0:
-            return i + 1
-        if n & 0xC0 == 0xC0:
-            return i + 2
-        i += n + 1
-
-
-def consultar(nombre, puerto, origen="127.0.0.1", destino="127.0.0.1", espera=2.0):
-    """Devuelve (rcode, [IPs A de la respuesta]) o None si nadie responde."""
-    ident = random.randrange(65536)
-    q = struct.pack(">HHHHHH", ident, 0x0100, 1, 0, 0, 0)
-    q += b"".join(bytes([len(p)]) + p.encode() for p in nombre.strip(".").split(".")) + b"\0"
-    q += struct.pack(">HH", 1, 1)
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.bind((origen, 0))
-        s.settimeout(espera)
-        try:
-            s.sendto(q, (destino, puerto))
-            r = s.recv(4096)
-        except (socket.timeout, ConnectionRefusedError):
-            return None
-    if struct.unpack(">H", r[:2])[0] != ident:
-        return None
-    rcode, qd, an = r[3] & 15, struct.unpack(">H", r[4:6])[0], struct.unpack(">H", r[6:8])[0]
-    i, ips = (_saltar_nombre(r, 12) + 4 if qd else 12), []
-    for _ in range(an):
-        i = _saltar_nombre(r, i)
-        tipo, _, _, largo = struct.unpack(">HHIH", r[i:i + 10])
-        i += 10
-        if tipo == 1 and largo == 4:
-            ips.append(socket.inet_ntoa(r[i:i + 4]))
-        i += largo
-    return rcode, ips
-
-
-NOERROR, NXDOMAIN, REFUSED = 0, 3, 5
 
 
 def puerto_libre():
@@ -237,9 +198,20 @@ def main():
         check("Un dominio de fuera no puede responder con una IP de casa (rebinding)",
               r is not None and "192.168.1.1" not in r[1], str(r))
 
+        # Consulta mal formada (cabecera sin pregunta): Unbound responde FORMERR y lo registra
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.settimeout(2)
+            sk.sendto(struct.pack(">HHHHHH", 99, 0x0100, 0, 0, 0, 0) + b"\x00\x00\x01\x00\x01", ("127.0.0.1", p_river))
+            try:
+                rc = sk.recv(512)[3] & 15
+            except socket.timeout:
+                rc = None
+        check("Una consulta mal formada recibe FORMERR", rc == 1, f"rcode={rc}")
+
         if internet:
-            r = consultar("example.com", p_river, espera=5)
+            r = consultar("example.com", p_river, espera=5, pedir_dnssec=True)
             check("Internet: resuelve example.com de verdad", r is not None and r[0] == NOERROR and r[1], str(r))
+            check("Internet: la respuesta viene validada por DNSSEC (bit AD)", r is not None and r.validada, str(r))
         else:
             sin_comprobar.append("resolución real en internet (usa --internet en la Raspberry)")
 
@@ -258,6 +230,10 @@ def main():
         check("El intento desde fuera de la red queda registrado como REFUSED",
               fuera is not None and fuera.respuestas.get("REFUSED") == 1,
               str(dict(fuera.respuestas)) if fuera else "no aparece")
+        # Limitación medida: Unbound rechaza la cabecera mal formada antes de registrar nada
+        # (daemon/worker.c, worker_check_request). Si una versión futura la registra, esto avisa.
+        check("Limitación medida: una consulta mal formada no aparece en el registro",
+              all("FORMERR" not in l for l in lineas), "la verá Zeek en el paso 5")
         check("El lector entiende todas las líneas reales de Unbound", memoria.lineas_raras == 0,
               f"{memoria.lineas_raras} no reconocidas {list(memoria.muestras_raras)}")
 
@@ -312,6 +288,18 @@ def main():
         m.anotar(f"[1795964483] unbound[1:0] info: 10.0.1.{i} a.example. A IN NOERROR 0.01 0 60")
     check("Muchos aparatos falsos no agotan la memoria (tope de aparatos)",
           len(m.aparatos) == 10 and "10.0.1.49" in m.aparatos)
+
+    # Formatos de Unbound 1.17.1 y 1.22.0, copiados de sus cadenas de formato (msgreply.c)
+    m = lector_dns.Memoria()
+    for l in ["[1795964483] unbound[1:0] info: 10.0.0.8 - - - FORMERR - - - ",
+              "[1795964483] unbound[1:0] info: 10.0.0.8 - - - FORMERR - - - on udp 192.168.1.2 53",
+              "[1795964483] unbound[1:0] info: 10.0.0.8 b.example. AAAA IN NOERROR 0.000100 0 45 on tcp 192.168.1.2 53",
+              "[1795964483] unbound[1:0] reply: 10.0.0.8 b.example. A IN NOERROR 0.000100 1 45"]:
+        m.anotar(l)
+    a = m.aparatos.get("10.0.0.8")
+    check("Entiende los formatos de Unbound 1.17 y 1.22 (FORMERR, log-destaddr, log-tag-queryreply)",
+          m.lineas_raras == 0 and a is not None and a.consultas == 4 and a.nombres_raros == 2
+          and m.dominios_de("10.0.0.8")["b.example"].veces == 2, f"raras={m.lineas_raras}")
 
     # Línea partida en dos escrituras
     ruta = Path(carpeta, "partida.log")

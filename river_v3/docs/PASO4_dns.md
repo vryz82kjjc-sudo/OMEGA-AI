@@ -4,10 +4,12 @@ Objetivo: que todos los aparatos de casa pregunten los nombres (`google.com`, `n
 a la Raspberry. Así RIVER ve qué aparato habla con qué dominio y, más adelante (paso 17),
 podrá bloquear dominios.
 
-**Qué se ha probado y dónde.** `pruebas/prueba_dns.py` (33 comprobaciones) se ha ejecutado en un
-PC Linux con Unbound 1.19. Faltan dos cosas que solo se pueden probar en tu casa: la resolución
-real en internet (`--internet`) y que todos los aparatos de casa pregunten a la Raspberry. Raspberry Pi OS
-(bookworm) trae Unbound 1.17; si algo falla allí, la prueba lo dirá.
+**Qué se ha probado y dónde.** `pruebas/prueba_dns.py` (36 comprobaciones) se ha ejecutado en un
+PC Linux con Unbound 1.19.2. Para Unbound 1.17.1 (Raspberry Pi OS bookworm) y 1.22.0 (trixie) se
+ha comprobado en su código fuente que existen todas las opciones de la plantilla y que el formato
+del registro es el mismo; no se han ejecutado. El perfil de AppArmor con el permiso de RIVER pasa
+`apparmor_parser`, pero no se ha podido ver aplicado. Solo en tu casa se puede probar la resolución
+real en internet (`--internet`) y que todos los aparatos pregunten a la Raspberry (punto 7).
 
 Tiempo: 30-45 minutos. Riesgo: si algo sale mal, se deshace en 2 minutos (punto 9).
 
@@ -69,6 +71,8 @@ arrancado nunca (es quien crea esa clave de DNSSEC): ejecuta `sudo systemctl res
 - **Registro:** una línea por respuesta, con la IP del aparato, el dominio, el tipo y el resultado.
   `log-queries` se deja apagado porque la línea de respuesta ya incluye la consulta (se escribe
   la mitad en disco). Consecuencia: una consulta que Unbound no llega a responder no se registra.
+  Tampoco se registran los paquetes con cabecera mal formada: Unbound los rechaza antes de
+  escribir nada (medido; `daemon/worker.c`). Los verá Zeek en el paso 5.
 - **Zona de bloqueos (RPZ), vacía.** La reescribe solo `river/ejecutor.py` (paso 14) mediante
   `river/dns/rpz.py`, y se recarga sin reiniciar. Bloquear `malo.com` bloquea también sus
   subdominios. `rpz.py` se niega a bloquear dominios de primer nivel como `com`.
@@ -99,7 +103,7 @@ Para leerlo sin `sudo`, añade tu usuario al grupo `adm`: `sudo usermod -aG adm 
 ```
 sudo systemctl restart unbound
 systemctl status unbound --no-pager          # debe decir: active (running)
-python3 pruebas/prueba_dns.py --internet     # debe dar 34/34
+python3 pruebas/prueba_dns.py --internet     # debe dar 38/38
 dig @192.168.1.2 example.com +short          # una IP
 dig @192.168.1.2 use-application-dns.net     # status: NXDOMAIN
 ```
@@ -154,14 +158,24 @@ Nunca dejes dos servidores DHCP encendidos en la misma red.
 
 ## 7. Listo cuando
 
+Tras un día con el router ya cambiado:
 ```
-python3 -m river.dns.lector_dns
+python3 -m river.dns.comprobar_casa --barrido
 ```
-Muestra cada aparato (por IP) con su número de consultas, dominios distintos y hace cuánto preguntó.
+Mide, sin cambiar nada, y da OK, AVISO, FALLO o SIN COMPROBAR (lo no medido nunca cuenta como OK):
+- Unbound en marcha; resuelve internet por la IP de la Raspberry; DNSSEC valida (bit AD).
+- La señal de Firefox, solo si antes se demostró que quien responde es RIVER.
+- Qué DNS reparte **de verdad** el router por DHCP (lo que recibió la propia Raspberry) y si
+  alguien anuncia otro DNS por IPv6. Necesita NetworkManager (Raspberry Pi OS lo trae); con IP
+  fija en la Raspberry sale SIN COMPROBAR y hay que mirarlo en el router.
+- Qué aparatos ve la Raspberry en la red (por MAC, juntando IPv4 e IPv6) que **no** han preguntado
+  a RIVER en 24 h. `--barrido` hace ping a cada IP de tu red para descubrir los callados.
+- Fallos de resolución por debajo del 5 %.
 
-- [ ] Cada aparato de la lista de conectados del router aparece aquí (TV, móviles, consola...).
+El paso 4 está listo cuando el veredicto es **CUMPLIDO en lo medible** (o REVISAR con avisos
+entendidos, como un Chromecast con DNS propio) y además:
+- [ ] Cada aparato de la lista de conectados del router ha aparecido en `python3 -m river.dns.lector_dns`.
 - [ ] Un día de uso normal sin quejas: webs, apps, streaming, impresora (`impresora.fritz.box`, si la usas).
-- [ ] `fallos de resolución` se mantiene bajo; si sube de golpe, Unbound no llega a internet.
 
 Para verlo en directo: `python3 -m river.dns.lector_dns --seguir --cada 10`.
 

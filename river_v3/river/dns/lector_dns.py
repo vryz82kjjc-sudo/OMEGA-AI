@@ -36,17 +36,23 @@ MAX_LINEA = 4096
 MAX_APARATOS = 1024
 MAX_DOMINIOS_POR_APARATO = 5000
 
-_CAB = r"^\[(?P<ts>\d{9,11})\] unbound\[\d+:\d+\] info: "
+# Formatos comprobados en el código de Unbound 1.17.1 y 1.22.0 (util/data/msgreply.c, services/rpz.c,
+# services/localzone.c) y ejecutados con 1.19.2. "reply:" aparece si se activa log-tag-queryreply, y
+# " on udp IP PUERTO" si se activa log-destaddr (1.20+): ninguno está activo, pero se aceptan.
+_CAB = r"^\[(?P<ts>\d{9,11})\] unbound\[\d+:\d+\] (?:info|reply): "
+_DESTINO = r"(?: on (?:udp|tcp|dot|unix|raw) \S+ \d+)?"
 _RESPUESTA = re.compile(_CAB + r"(?P<ip>[0-9a-fA-F:.]+) (?P<nombre>\S+) (?P<tipo>[A-Z0-9]+) (?P<clase>[A-Z0-9]+) "
-                        r"(?P<rcode>[A-Z]+[0-9]*) (?P<tiempo>\d+\.\d+) (?P<cache>[01]) (?P<bytes>\d+)$")
+                        r"(?P<rcode>[A-Z]+[0-9]*) (?P<tiempo>\d+\.\d+) (?P<cache>[01]) (?P<bytes>\d+)" + _DESTINO + "$")
+# Consulta mal formada (FORMERR): Unbound no escribe nombre, tipo ni clase.
+_MALFORMADA = re.compile(_CAB + r"(?P<ip>[0-9a-fA-F:.]+) - - - (?P<rcode>[A-Z]+[0-9]*) - - - ?" + _DESTINO + "$")
 _RPZ = re.compile(_CAB + r"rpz: applied \[(?P<zona>[^\]\s]+)\] (?P<regla>\S+) (?P<accion>\S+) "
                   r"(?P<ip>[0-9a-fA-F:.]+)@\d+ (?P<nombre>\S+) (?P<tipo>[A-Z0-9]+) (?P<clase>[A-Z0-9]+)$")
 _LOCAL = re.compile(_CAB + r"(?P<zona>\S+) (?P<accion>always_\w+|deny|refuse|static|redirect|inform\w*) "
                     r"(?P<ip>[0-9a-fA-F:.]+)@\d+ (?P<nombre>\S+) (?P<tipo>[A-Z0-9]+) (?P<clase>[A-Z0-9]+)$")
 # log-servfail: por qué falló una resolución (no lleva la IP del aparato; esa va en la respuesta)
-_SERVFAIL = re.compile(_CAB.replace("info: ", "error: ") + r"SERVFAIL <(?P<nombre>\S+) (?P<tipo>[A-Z0-9]+) (?P<clase>[A-Z0-9]+)>: ")
+_SERVFAIL = re.compile(_CAB.replace("(?:info|reply): ", "error: ") + r"SERVFAIL <(?P<nombre>\S+) (?P<tipo>[A-Z0-9]+) (?P<clase>[A-Z0-9]+)>: ")
 # Líneas propias de Unbound que no son consultas (arranque, parada, estadísticas)
-_SERVICIO = re.compile(_CAB.replace("info: ", r"(info|notice|warning|error): ") +
+_SERVICIO = re.compile(_CAB.replace("(?:info|reply): ", r"(info|notice|warning|error): ") +
                        r"(start of service|service stopped|server stats|init module|"
                        r"(auth zone|rpz).*(reload|update)|.*average recursion)")
 
@@ -55,10 +61,12 @@ def analizar(linea: str):
     """Una línea del registro -> dict, o None si no es una consulta. Nunca lanza excepción."""
     if len(linea) > MAX_LINEA:
         return {"tipo_linea": "rara"}
-    for patron, tipo in ((_RESPUESTA, "respuesta"), (_RPZ, "bloqueo"), (_LOCAL, "local")):
+    for patron, tipo in ((_RESPUESTA, "respuesta"), (_MALFORMADA, "respuesta"), (_RPZ, "bloqueo"),
+                         (_LOCAL, "local")):
         m = patron.match(linea)
         if m:
             d = m.groupdict()
+            d.setdefault("nombre", "")          # malformada: sin nombre, cuenta como nombre raro
             try:
                 d["ip"] = str(ipaddress.ip_address(d["ip"]))
             except ValueError:
