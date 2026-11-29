@@ -11,6 +11,7 @@ Plan y decisiones: documento «RIVER + EVOLUTION · Plan calibrado».
 | 2 | Estructura del proyecto sin romper v2 | Hecho · v2 pasa sus 36 comprobaciones |
 | 3 | Buzón entre programas y formato común de mensajes | Hecho y auditado · buzón 20/20 · mensajes 23/23 |
 | 4 | RIVER como DNS de la red | Código hecho · dns 36/36 · comprobar_casa 13/13 · **falta en casa**: `docs/PASO4_dns.md`, punto 7 |
+| 4b | Paso 4 en un PC con Windows 11 | Instalador escrito, **sin ejecutar**: `docs/PASO4_windows.md` |
 | 5 | Sensor: Zeek + JA4+ | Cuando el paso 4 cumpla su «Listo cuando» |
 
 ## Qué hay en cada carpeta
